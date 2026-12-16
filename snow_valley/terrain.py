@@ -21,34 +21,40 @@ def river_width(y):
     return 13.0 + 4.0 * np.sin(np.asarray(y) / 900.0)
 
 
-def mountains(x, y):
+def _fp(fp, scale):
+    return None if fp is None else fp / scale
+
+
+def mountains(x, y, fp=None):
     wx = x + 900.0 * fbm(P1, x / 7000.0, y / 7000.0, 4)
     wy = y + 900.0 * fbm(P2, x / 7000.0 + 5.2, y / 7000.0 + 1.3, 4)
-    R = ridged(P4, wx / 7500.0 + 0.37, wy / 7500.0 - 0.21, 9, h=1.15, gain=2.4)
+    R = ridged(P4, wx / 7500.0 + 0.37, wy / 7500.0 - 0.21, 9, h=1.15, gain=2.4, fp=_fp(fp, 7500.0))
     big = fbm(P6, x / 16000.0, y / 16000.0, 3)
     return 2300.0 * np.clip(R - 0.18, 0.0, None) * (0.85 + 0.35 * big), R
 
 
-def height(x, y):
+def height(x, y, fp=None):
+    """Terrain height (m). fp: optional per-point sampling footprint in metres; detail
+    finer than ~2 footprints is filtered out so a coarse far mesh does not alias."""
     x = np.asarray(x, dtype=np.float64)
     y = np.asarray(y, dtype=np.float64)
     d = x - valley_center(y)
     side = np.where(d < 0.0, -d * 1.1, d)
     floor_half = 360.0 + 110.0 * fbm(P3, y / 2100.0, 0.5, 3)
-    m, R = mountains(x, y)
+    m, R = mountains(x, y, fp)
     # valley walls: U shaped glacial trough blending into the ranges
     e = smoothstep(floor_half, floor_half + 3000.0, side)
     wall = 900.0 * e ** 1.6
     h = wall + m * smoothstep(floor_half - 100.0, floor_half + 4200.0, side) ** 0.95
     # smaller scale relief: spurs, gullies
-    h += 90.0 * fbm(P5, x / 900.0, y / 900.0, 6) * (0.15 + e)
+    h += 90.0 * fbm(P5, x / 900.0, y / 900.0, 6, fp=_fp(fp, 900.0)) * (0.15 + e)
     # massif closing the valley far away
     mx, my = valley_center(12500.0) + 700.0, 12500.0
     r = np.sqrt(((x - mx) * 0.8) ** 2 + (y - my) ** 2)
     massif = 3200.0 * np.exp(-(r / 3600.0) ** 2) * (0.55 + 0.6 * R)
     h = smax(h, massif, 150.0)
     # valley floor (river plain), gently rising up-valley
-    flo = 4.0 * fbm(P3, x / 300.0, y / 300.0, 4) + 0.008 * np.maximum(y, 0.0)
+    flo = 4.0 * fbm(P3, x / 300.0, y / 300.0, 4, fp=_fp(fp, 300.0)) + 0.008 * np.maximum(y, 0.0)
     h = smax(h, flo, 40.0)
     # river channel
     dr = np.abs(x - river_center(y))
@@ -86,7 +92,7 @@ def polar_mesh_arrays(cx, cy, dphi_dense=0.06, ratio=1.0045, r_min=3.0, r_max=26
     R, PH = np.meshgrid(rs, ph, indexing="ij")  # (nr, nphi)
     X = cx + R * np.sin(PH)
     Y = cy + R * np.cos(PH)
-    Z = height(X, Y)
+    Z = height(X, Y, fp=R * (ratio - 1.0))
     nr, nph = X.shape
     verts = np.stack([X, Y, Z], -1).reshape(-1, 3)
     idx = np.arange(nr * nph).reshape(nr, nph)

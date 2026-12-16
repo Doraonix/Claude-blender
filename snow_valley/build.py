@@ -78,25 +78,66 @@ def terrain_material():
     n_mid = noise(1 / 14.0, 4)
     n_small = noise(1 / 2.5, 3)
     n_fine = noise(1 / 0.35, 2)
-    # vertically stretched noise: gullies / rock ribs running down the slopes
-    stretch = nb.node("ShaderNodeMapping")
-    nb.link(pos, stretch.inputs["Vector"])
-    stretch.inputs["Scale"].default_value = (1 / 28.0, 1 / 28.0, 1 / 170.0)
-    ns = nb.node("ShaderNodeTexNoise", in_Scale=1.0, in_Detail=6.0, in_Roughness=0.6)
-    nb.link(stretch.outputs[0], ns.inputs["Vector"])
-    n_streak = ns.outputs["Fac"]
-    # slope test perturbed by noise -> snow sticks to anything not too steep
-    s = nb.math("ADD", sep.outputs["Z"], nb.math("MULTIPLY", nb.math("SUBTRACT", n_big, 0.5), 0.20))
-    s = nb.math("ADD", s, nb.math("MULTIPLY", nb.math("SUBTRACT", n_streak, 0.5), 0.26))
-    s = nb.math("ADD", s, nb.math("MULTIPLY", nb.math("SUBTRACT", n_mid, 0.5), 0.08))
-    snow = nb.map_range(s, 0.535, 0.565)
+    # Fall-line streaks: noise stretched along the local downslope direction (and z), short
+    # across it -> couloirs and rock ribs running down the faces, the dominant pattern on
+    # real snow mountains. A per-point rotated frame would scramble world-space noise, so
+    # four fixed orientations are blended by how well each matches the local aspect.
+    nx, ny = sep.outputs["X"], sep.outputs["Y"]
+    hm = nb.math("ADD", nb.math("SQRT", nb.math("ADD", nb.math("MULTIPLY", nx, nx),
+                                                 nb.math("MULTIPLY", ny, ny))), 1e-4)
+    dx, dy = nb.math("DIVIDE", nx, hm), nb.math("DIVIDE", ny, hm)
+    steep = nb.map_range(hm, 0.12, 0.35)  # no streaks on level ground
+    wts = []
+    for k in range(4):
+        a = k * math.pi / 4
+        c = nb.math("ADD", nb.math("MULTIPLY", dx, math.cos(a)), nb.math("MULTIPLY", dy, math.sin(a)))
+        c2 = nb.math("MULTIPLY", c, c)
+        wts.append(nb.math("POWER", c2, 4.0))
+    wsum = nb.math("ADD", nb.math("ADD", wts[0], wts[1]), nb.math("ADD", wts[2], wts[3]))
+
+    def fall_line_noise(l_long, l_short, detail, rough):
+        acc = None
+        for k in range(4):
+            rot = nb.node("ShaderNodeMapping")
+            nb.link(pos, rot.inputs["Vector"])
+            rot.inputs["Rotation"].default_value = (0.0, 0.0, -k * math.pi / 4)
+            sc = nb.node("ShaderNodeMapping")
+            nb.link(rot.outputs[0], sc.inputs["Vector"])
+            sc.inputs["Scale"].default_value = (1 / l_long, 1 / l_short, 1 / l_long)
+            nd = nb.node("ShaderNodeTexNoise", in_Scale=1.0, in_Detail=detail, in_Roughness=rough)
+            nb.link(sc.outputs[0], nd.inputs["Vector"])
+            t = nb.math("MULTIPLY", nd.outputs["Fac"], wts[k])
+            acc = t if acc is None else nb.math("ADD", acc, t)
+        return nb.math("DIVIDE", acc, wsum)
+
+    n_streak = fall_line_noise(230.0, 28.0, 4.0, 0.56)
+    # Relief the far mesh cannot carry (its spacing reaches ~30 m at 12 km): the same ribs
+    # as gentle bumps, plus broad swells. Band-limited on purpose: the bump finite difference
+    # spans a whole pixel (5-15 m far away), so finer detail would alias into speckle.
+    # Faded out near the camera, where the mesh itself is fine enough.
+    n_relief = noise(1 / 70.0, 2, 0.5)
+    rib = fall_line_noise(230.0, 28.0, 1.5, 0.5)
+    relief = nb.math("ADD", nb.math("MULTIPLY", n_relief, 0.5), nb.math("MULTIPLY", rib, 0.8))
+    relief = nb.math("MULTIPLY", relief, nb.map_range(camd.outputs["View Distance"], 150.0, 700.0))
+    bump1 = nb.node("ShaderNodeBump", in_Strength=0.8, in_Distance=10.0)
+    nb.link(relief, bump1.inputs["Height"])
+    bsep = nb.node("ShaderNodeSeparateXYZ")
+    nb.link(bump1.outputs[0], bsep.inputs[0])
+    nz_b = bsep.outputs["Z"]
+    # slope test perturbed by noise -> snow sticks to anything not too steep; on the faces
+    # the raised ribs are wind-scoured rock and the couloirs between them hold snow
+    s = nb.math("ADD", nz_b, nb.math("MULTIPLY", nb.math("SUBTRACT", n_big, 0.5), 0.20))
+    s = nb.math("SUBTRACT", s, nb.math("MULTIPLY", nb.math("MULTIPLY", nb.math("SUBTRACT", n_streak, 0.5), steep), 0.46))
+    s = nb.math("ADD", s, nb.math("MULTIPLY", nb.math("SUBTRACT", n_mid, 0.5), 0.07))
+    s = nb.math("ADD", s, nb.math("MULTIPLY", nb.math("SUBTRACT", n_small, 0.5), 0.03))
+    snow = nb.map_range(s, 0.53, 0.57)
     # layered rock with a light dusting of snow on ledges
     strata = nb.node("ShaderNodeTexWave", wave_type="BANDS", bands_direction="Z", in_Scale=0.012,
                      in_Distortion=9.0, in_Detail=4.0)
     nb.link(pos, strata.inputs["Vector"])
     rk = nb.math("ADD", nb.math("MULTIPLY", strata.outputs["Fac"], 0.6), nb.math("MULTIPLY", n_mid, 0.4))
     rock_col = nb.mix_rgb(rk, (0.028, 0.026, 0.025, 1), (0.10, 0.092, 0.085, 1))
-    dust = nb.math("MULTIPLY", nb.map_range(sep.outputs["Z"], 0.25, 0.5), nb.map_range(n_small, 0.45, 0.75))
+    dust = nb.math("MULTIPLY", nb.map_range(nz_b, 0.25, 0.5), nb.map_range(n_small, 0.45, 0.75))
     rock_col = nb.mix_rgb(nb.math("MULTIPLY", dust, 0.55), rock_col, (0.7, 0.73, 0.78, 1))
     rock = principled(nb, rock_col, 0.85)
     snow_col = nb.mix_rgb(n_small, (0.80, 0.83, 0.88, 1), (0.88, 0.90, 0.94, 1))
@@ -142,10 +183,7 @@ def terrain_material():
     nb.link(water_m, m2.inputs[0])
     nb.link(m1.outputs[0], m2.inputs[1])
     nb.link(water.outputs[0], m2.inputs[2])
-    # bump: mid-scale relief the far mesh cannot resolve, plus wind-sculpted snow
-    n_relief = noise(1 / 70.0, 5, 0.55)
-    bump1 = nb.node("ShaderNodeBump", in_Strength=0.45, in_Distance=9.0)
-    nb.link(nb.math("ADD", n_relief, nb.math("MULTIPLY", n_streak, 0.6)), bump1.inputs["Height"])
+    # bump: the far relief above, plus small wind-sculpted snow detail
     bump = nb.node("ShaderNodeBump", in_Strength=0.3, in_Distance=0.4)
     hb = nb.math("ADD", nb.math("MULTIPLY", n_mid, 1.0), nb.math("MULTIPLY", n_small, 0.3))
     nb.link(hb, bump.inputs["Height"])
@@ -162,9 +200,9 @@ def build_terrain(cam_xy, q):
     if q == "draft":
         kw = dict(dphi_dense=0.2, ratio=1.012, dphi_sparse=1.5)
     elif q == "preview":
-        kw = dict(dphi_dense=0.1, ratio=1.007, dphi_sparse=1.0)
+        kw = dict(dphi_dense=0.1, ratio=1.005, dphi_sparse=1.0, phi_dense=(-27.0, 29.0))
     else:
-        kw = dict(dphi_dense=0.06, ratio=1.0045, dphi_sparse=0.6)
+        kw = dict(dphi_dense=0.06, ratio=1.0025, dphi_sparse=0.6, phi_dense=(-27.0, 29.0))
     verts, quads, info = terrain.polar_mesh_arrays(cam_xy[0], cam_xy[1], yaw_deg=-CAM_YAW, **kw)
     ob = new_mesh_object("Terrain", verts, quads)
     me = ob.data

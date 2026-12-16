@@ -48,19 +48,30 @@ class Perlin:
 _ROT_C, _ROT_S = np.cos(0.61), np.sin(0.61)
 
 
-def fbm(noise, x, y, octaves=6, lacunarity=2.03, gain=0.5):
-    """Fractal sum of noise, normalised to roughly [-1, 1]."""
+def _octave_weight(wavelength, fp):
+    """Fade out octaves whose wavelength approaches the sampling footprint (anti-aliasing)."""
+    if fp is None:
+        return 1.0
+    return smoothstep(1.5, 3.0, wavelength / np.maximum(fp, 1e-9))
+
+
+def fbm(noise, x, y, octaves=6, lacunarity=2.03, gain=0.5, fp=None):
+    """Fractal sum of noise, normalised to roughly [-1, 1].
+
+    fp: optional sampling footprint (same units as x, y); finer octaves are faded out."""
     total = np.zeros_like(x, dtype=np.float64)
     amp, norm = 1.0, 0.0
+    wl = 1.0
     for i in range(octaves):
-        total += amp * noise(x + 13.7 * i, y - 7.3 * i)
+        total += amp * _octave_weight(wl, fp) * noise(x + 13.7 * i, y - 7.3 * i)
+        wl /= lacunarity
         norm += amp
         x, y = (_ROT_C * x - _ROT_S * y) * lacunarity, (_ROT_S * x + _ROT_C * y) * lacunarity
         amp *= gain
     return total / norm
 
 
-def ridged(noise, x, y, octaves=7, lacunarity=2.05, gain=2.2, offset=1.0, h=0.95):
+def ridged(noise, x, y, octaves=7, lacunarity=2.05, gain=2.2, offset=1.0, h=0.95, fp=None):
     """Musgrave ridged multifractal; sharp crests, roughly in [0, 1.3]."""
     result = np.zeros_like(x, dtype=np.float64)
     weight = np.ones_like(x, dtype=np.float64)
@@ -71,7 +82,7 @@ def ridged(noise, x, y, octaves=7, lacunarity=2.05, gain=2.2, offset=1.0, h=0.95
         sig = sig * sig * weight
         weight = np.clip(sig * gain, 0.0, 1.0)
         w = freq ** (-h)
-        result += sig * w
+        result += sig * w * _octave_weight(1.0 / freq, fp)
         norm += w
         x, y = (_ROT_C * x - _ROT_S * y) * lacunarity, (_ROT_S * x + _ROT_C * y) * lacunarity
         freq *= lacunarity
