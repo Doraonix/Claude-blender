@@ -4,3 +4,4 @@ __pycache__/
 *.exr
 .venv/
 snow_valley/renders/*.png
+snow_valley/anim/
